@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BetterPDF | Refined Utility</title>
+    <!-- Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link
+        href="https://fonts.googleapis.com/css2?family=Dosis:wght@200..800&family=JetBrains+Mono:ital,wght@0,100..800;1,100..800&display=swap"
+        rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="icon" type="image/png" href="../../assets/icon.png">
+
+    <!-- Design System -->
+    <link rel="stylesheet" href="viewer.css">
+
+    <!-- Local PDF.js -->
+    <script src="../lib/pdf.min.js"></script>
+</head>
+
+<body class="light">
+    <!-- The Notch -->
+    <div class="notch-container">
+        <!-- Floating Glow -->
+        <div class="notch-glow"></div>
+
+        <header class="notch-shell">
+            <!-- Left: Sidebar Toggle -->
+            <div class="notch-left">
+                <button class="icon-btn" id="toggle-sidebar" title="Toggle Sidebar">
+                    <i class="fas fa-bars"></i>
+                </button>
+            </div>
+
+            <div class="divider"></div>
+
+            <!-- Center: Document Info & Navigation -->
+            <div class="notch-center">
+                <div id="document-name" class="doc-name">Document.pdf</div>
+                <div class="page-nav-simple">
+                    <button class="icon-btn-sm" id="prev-page" title="Previous page">
+                        <i class="fas fa-chevron-left"></i>
+                    </button>
+                    <div class="page-display">
+                        <span id="current-page-text">1</span> / <span id="total-pages">0</span>
+                    </div>
+                    <button class="icon-btn-sm" id="next-page" title="Next page">
+                        <i class="fas fa-chevron-right"></i>
+                    </button>
+                </div>
+            </div>
+
+            <div class="divider"></div>
+
+            <!-- Right: Controls -->
+            <div class="notch-right">
+                <div class="zoom-controls-simple">
+                    <button class="icon-btn-sm" id="zoom-out" title="Zoom out">
+                        <i class="fas fa-minus"></i>
+                    </button>
+                    <span id="zoom-text" class="zoom-text">100%</span>
+                    <button class="icon-btn-sm" id="zoom-in" title="Zoom in">
+                        <i class="fas fa-plus"></i>
+                    </button>
+
+                    <div class="divider-sm"></div>
+
+                    <button class="icon-btn-preset" id="fit-view" title="Fit to view">
+                        <i class="fas fa-compress-alt"></i>
+                    </button>
+                    <button class="icon-btn-preset" id="fill-view" title="Fill screen">
+                        <i class="fas fa-expand-alt"></i>
+                    </button>
+                </div>
+
+                <div class="divider-sm"></div>
+
+                <button class="icon-btn theme-btn" id="theme-toggle" title="Switch Theme">
+                    <i class="fas fa-circle-half-stroke"></i>
+                </button>
+
+                <button class="icon-btn search-trigger" id="search-toggle" title="Search (Ctrl+F)">
+                    <i class="fas fa-search"></i>
+                </button>
+
+                <div id="search-bar" class="search-bar">
+                    <input type="text" id="search-input" placeholder="Search...">
+                    <button class="icon-btn-sm" id="close-search">
+                        <i class="fas fa-times"></i>
+                    </button>
+                </div>
+            </div>
+        </header>
+    </div>
+
+    <!-- Layout Container -->
+    <main class="main-layout">
+        <aside id="sidebar" class="collapsed">
+            <div class="sidebar-inner">
+                <div class="sidebar-header">
+                    <span class="sidebar-title">Thumbnails</span>
+                    <button class="icon-btn-sm" id="close-sidebar">
+                        <i class="fas fa-times"></i>
+                    </button>
+                </div>
+                <div class="sidebar-scroll" id="thumbnail-container">
+                    <!-- Thumbnails -->
+                </div>
+            </div>
+            <div class="sidebar-trigger-area" id="sidebar-trigger">
+                <div class="trigger-handle"></div>
+            </div>
+        </aside>
+
+        <section id="viewer-container">
+            <div id="pdf-render-area" class="render-area">
+                <!-- Pages -->
+            </div>
+        </section>
+    </main>
+
+    <!-- Hidden Input for File Sync -->
+    <input type="number" id="current-page" class="hidden">
+
+    <script src="viewer.js"></script>
+</body>
+
+</html>

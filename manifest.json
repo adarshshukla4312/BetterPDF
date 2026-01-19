@@ -1,0 +1,43 @@
+{
+    "manifest_version": 3,
+    "name": "BetterPDF Premium",
+    "version": "2.1.0",
+    "description": "A premium, minimalist PDF viewing experience.",
+    "permissions": [
+        "storage",
+        "tabs",
+        "contextMenus",
+        "webNavigation"
+    ],
+    "host_permissions": [
+        "<all_urls>"
+    ],
+    "action": {
+        "default_popup": "src/ui/popup.html",
+        "default_icon": {
+            "16": "assets/icon.png",
+            "48": "assets/icon.png",
+            "128": "assets/icon.png"
+        }
+    },
+    "icons": {
+        "16": "assets/icon.png",
+        "48": "assets/icon.png",
+        "128": "assets/icon.png"
+    },
+    "background": {
+        "service_worker": "background.js"
+    },
+    "web_accessible_resources": [
+        {
+            "resources": [
+                "src/ui/*",
+                "src/lib/*",
+                "assets/*"
+            ],
+            "matches": [
+                "<all_urls>"
+            ]
+        }
+    ]
+}
