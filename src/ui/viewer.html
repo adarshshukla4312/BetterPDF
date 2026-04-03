@@ -9,7 +9,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link
-        href="https://fonts.googleapis.com/css2?family=Dosis:wght@200..800&family=JetBrains+Mono:ital,wght@0,100..800;1,100..800&display=swap"
+        href="https://fonts.googleapis.com/css2?family=Dosis:wght@200..800&family=Inter:wght@300..700&family=JetBrains+Mono:ital,wght@0,100..800;1,100..800&display=swap"
         rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link rel="icon" type="image/png" href="../../assets/icon.png">
@@ -82,6 +82,10 @@
                     <i class="fas fa-circle-half-stroke"></i>
                 </button>
 
+                <button class="icon-btn" id="immersive-toggle" title="Immersive Mode (F11)">
+                    <i class="fas fa-up-down-left-right"></i>
+                </button>
+
                 <button class="icon-btn search-trigger" id="search-toggle" title="Search (Ctrl+F)">
                     <i class="fas fa-search"></i>
                 </button>
@@ -96,12 +100,22 @@
         </header>
     </div>
 
+    <!-- Immersive Mode Hover Zone -->
+    <div id="immersive-hover-zone" class="immersive-hover-zone"></div>
+
     <!-- Layout Container -->
     <main class="main-layout">
         <aside id="sidebar" class="collapsed">
             <div class="sidebar-inner">
                 <div class="sidebar-header">
-                    <span class="sidebar-title">Thumbnails</span>
+                    <div class="sidebar-modes">
+                        <button class="mode-btn active" id="mode-thumbnails" title="Thumbnails">
+                            <i class="fas fa-th-large"></i>
+                        </button>
+                        <button class="mode-btn" id="mode-toc" title="Table of Contents">
+                            <i class="fas fa-list"></i>
+                        </button>
+                    </div>
                     <button class="icon-btn-sm" id="close-sidebar">
                         <i class="fas fa-times"></i>
                     </button>
@@ -109,9 +123,9 @@
                 <div class="sidebar-scroll" id="thumbnail-container">
                     <!-- Thumbnails -->
                 </div>
-            </div>
-            <div class="sidebar-trigger-area" id="sidebar-trigger">
-                <div class="trigger-handle"></div>
+                <div class="sidebar-scroll hidden" id="toc-container">
+                    <!-- Table of Contents -->
+                </div>
             </div>
         </aside>
 
@@ -122,9 +136,22 @@
         </section>
     </main>
 
+    <!-- Conversion Overlay -->
+    <div id="conversion-overlay" class="conversion-overlay hidden">
+        <div class="conversion-content">
+            <div class="conversion-spinner"></div>
+            <h2 class="conversion-title">Converting Presentation</h2>
+            <p class="conversion-text">Refining your PPTX into a premium PDF experience...</p>
+            <div class="conversion-progress">
+                <div id="conversion-bar" class="conversion-bar"></div>
+            </div>
+        </div>
+    </div>
+
     <!-- Hidden Input for File Sync -->
     <input type="number" id="current-page" class="hidden">
 
+    <script src="zoom-engine.js"></script>
     <script src="viewer.js"></script>
 </body>
 

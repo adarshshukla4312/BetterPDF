@@ -30,14 +30,27 @@
     --glow: var(--indigo-glow);
 
     --font-sans: "Dosis", sans-serif;
+    --font-title: "Inter", sans-serif;
     --font-mono: "JetBrains Mono", monospace;
 
     --radius: 32px;
     --radius-sm: 12px;
+
+    /* Primary Surface */
+    --surface-bg: #ffffff;
+    --surface-radius: 16px;
+    --surface-shadow: 0 8px 30px -12px rgba(0, 0, 0, 0.15);
+
+    /* Sidebar Layout */
+    --sidebar-width: 220px;
+    --canvas-width-percent: 62;
+
+    /* Zoom compensation */
+    --zoom-scale: 1;
 }
 
 .dark {
-    --background: var(--slate-900);
+    --background: var(--stone-800);
     --foreground: var(--stone-50);
     --glass-bg: rgba(15, 23, 42, 0.7);
     --glass-border: rgba(255, 255, 255, 0.1);
@@ -45,6 +58,7 @@
     --muted-text: var(--stone-400);
     --accent-text: var(--stone-200);
     --input-bg: rgba(255, 255, 255, 0.05);
+    --surface-bg: var(--slate-900);
 }
 
 * {
@@ -106,13 +120,17 @@ body {
     -webkit-backdrop-filter: blur(28px);
     border: 1px solid var(--glass-border);
     border-radius: var(--radius);
-    padding: 0.5rem 0.85rem;
+    padding: 0.55rem 1.25rem;
     display: flex;
     align-items: center;
-    gap: 0.75rem;
-    box-shadow: var(--shadow);
+    gap: 1rem;
+    box-shadow: 0 8px 32px -4px rgba(0, 0, 0, 0.12), 0 2px 8px -2px rgba(0, 0, 0, 0.08);
     transition: all 0.4s cubic-bezier(0.16, 1, 0.3, 1);
     white-space: nowrap;
+}
+
+.dark .notch-shell {
+    box-shadow: 0 8px 32px -4px rgba(0, 0, 0, 0.4), 0 2px 8px -2px rgba(0, 0, 0, 0.25);
 }
 
 .notch-left,
@@ -135,11 +153,12 @@ body {
 }
 
 .doc-name {
-    font-family: var(--font-sans);
-    font-weight: 600;
-    font-size: 0.8rem;
+    font-family: var(--font-title);
+    font-weight: 500;
+    font-size: 0.85rem;
+    letter-spacing: -0.01em;
     color: var(--foreground);
-    max-width: 180px;
+    max-width: 320px;
     overflow: hidden;
     text-overflow: ellipsis;
 }
@@ -341,27 +360,27 @@ body {
     display: flex;
     width: 100%;
     height: 100vh;
+    overflow: hidden;
 }
 
 #viewer-container {
     flex: 1;
+    min-width: 0;
     overflow-y: auto;
     background-color: var(--stone-200);
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding-top: 6.5rem;
-    padding-bottom: 5vh;
+    padding: 6.5rem 1rem 5vh 1rem;
     transition: background-color 0.3s;
     perspective: 1000px;
     scroll-behavior: smooth;
     -webkit-overflow-scrolling: touch;
-    /* Momentum scroll for iOS/Webkit */
     will-change: scroll-position;
 }
 
 .dark #viewer-container {
-    background-color: var(--stone-900);
+    background-color: var(--stone-800);
 }
 
 .render-area {
@@ -370,22 +389,26 @@ body {
     align-items: center;
     gap: 1.25rem;
     transform-origin: top center;
-    transition: transform 0.4s cubic-bezier(0.16, 1, 0.3, 1);
     will-change: transform;
+    transform: translateZ(0);
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
 }
 
 .pdf-page-container {
     position: relative;
     background: white;
     box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.05), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
-    border-radius: 9px;
+    border-radius: calc(9px / var(--zoom-scale));
     overflow: hidden;
+    contain: layout;
     animation: pageSlideUp 0.6s cubic-bezier(0.16, 1, 0.3, 1) forwards;
     transform: translateZ(0);
     /* Force GPU Layer */
     backface-visibility: hidden;
     image-rendering: -webkit-optimize-contrast;
     image-rendering: crisp-edges;
+    transition: border-radius 0.3s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.3s ease;
 }
 
 .pdf-page-container canvas {
@@ -395,11 +418,10 @@ body {
     position: absolute;
     top: 0;
     left: 0;
-    border-radius: 9px;
+    border-radius: calc(9px / var(--zoom-scale));
     transform-origin: top left;
     image-rendering: high-quality;
-    /* Opacity-only transition to eliminate vibrating/buzzing artifacts */
-    transition: opacity 0.6s cubic-bezier(0.16, 1, 0.3, 1);
+    transition: opacity 0.25s ease, filter 0.3s ease;
     pointer-events: none;
     backface-visibility: hidden;
     transform: translateZ(0);
@@ -410,6 +432,12 @@ body {
 }
 
 .pdf-page-container canvas.sharpened {
+    opacity: 1;
+}
+
+/* Old canvas gets a subtle blur while new resolution loads on top */
+.pdf-page-container canvas.stale {
+    filter: blur(1.5px);
     opacity: 1;
 }
 
@@ -448,6 +476,40 @@ body {
     color: transparent;
 }
 
+/* --- ANNOTATION LAYER / PDF LINKS --- */
+.annotationLayer {
+    position: absolute;
+    left: 0;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 3;
+    pointer-events: none;
+    transform-origin: 0 0;
+}
+
+.annotationLayer a.pdfLink {
+    pointer-events: auto;
+    display: block;
+    background: transparent;
+    border: none;
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.annotationLayer a.pdfLink:hover {
+    background: rgba(33, 30, 240, 0.15);
+    border-radius: 2px;
+}
+
+.annotationLayer .linkAnnotation,
+.annotationLayer .internalLink,
+.annotationLayer .externalLink {
+    border: none !important;
+    background: none !important;
+    box-shadow: none !important;
+}
+
 @keyframes pageSlideUp {
     from {
         opacity: 0;
@@ -465,21 +527,31 @@ body {
     box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1);
 }
 
+/* Suppress hover effects during active zoom to avoid transform fighting */
+.render-area.zooming .pdf-page-container:hover {
+    transform: translateZ(0);
+    box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.05), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+}
+
 /* --- SIDEBAR --- */
 #sidebar {
-    width: 260px;
+    width: var(--sidebar-width);
+    min-width: var(--sidebar-width);
     height: 100vh;
-    position: fixed;
-    left: 0;
-    top: 0;
-    z-index: 900;
+    flex-shrink: 0;
     background: var(--background);
     border-right: 1px solid var(--divider-color);
-    transition: transform 0.5s cubic-bezier(0.16, 1, 0.3, 1);
+    transition: width 0.4s cubic-bezier(0.16, 1, 0.3, 1),
+        min-width 0.4s cubic-bezier(0.16, 1, 0.3, 1),
+        opacity 0.3s;
+    overflow: hidden;
+    will-change: width, min-width;
 }
 
 #sidebar.collapsed {
-    transform: translateX(-100%);
+    width: 0;
+    min-width: 0;
+    opacity: 0;
 }
 
 .sidebar-inner {
@@ -496,6 +568,38 @@ body {
     justify-content: space-between;
 }
 
+.sidebar-modes {
+    display: flex;
+    gap: 0.25rem;
+    background: var(--input-bg);
+    border-radius: 9999px;
+    padding: 0.25rem;
+}
+
+.mode-btn {
+    width: 2rem;
+    height: 2rem;
+    border-radius: 9999px;
+    border: none;
+    background: transparent;
+    color: var(--muted-text);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.2s;
+}
+
+.mode-btn:hover {
+    color: var(--foreground);
+}
+
+.mode-btn.active {
+    background: var(--surface-bg);
+    color: var(--indigo-primary);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+}
+
 .sidebar-title {
     font-size: 0.75rem;
     text-transform: uppercase;
@@ -507,7 +611,7 @@ body {
 .sidebar-scroll {
     flex: 1;
     overflow-y: auto;
-    padding: 1.5rem;
+    padding: 0.75rem 1rem;
 }
 
 .thumbnail-item {
@@ -515,7 +619,7 @@ body {
     aspect-ratio: 1/1.414;
     background: white;
     border-radius: var(--radius-sm);
-    margin-bottom: 1.5rem;
+    margin-bottom: 0.75rem;
     cursor: pointer;
     border: 1px solid var(--divider-color);
     transition: all 0.4s cubic-bezier(0.16, 1, 0.3, 1);
@@ -537,6 +641,48 @@ body {
     width: 100%;
     height: 100%;
     object-fit: contain;
+}
+
+/* --- TOC STYLING --- */
+.toc-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+}
+
+.toc-item {
+    margin: 0.25rem 0;
+}
+
+.toc-item a {
+    display: block;
+    padding: 0.65rem 0.75rem;
+    color: var(--foreground);
+    text-decoration: none;
+    font-size: 0.85rem;
+    border-radius: var(--radius-sm);
+    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.toc-item a:hover {
+    background: var(--divider-color);
+    color: var(--indigo-primary);
+}
+
+.toc-item .toc-list {
+    padding-left: 1rem;
+    border-left: 1px solid var(--divider-color);
+    margin-left: 0.5rem;
+}
+
+.sidebar-empty {
+    font-size: 0.8rem;
+    color: var(--muted-text);
+    text-align: center;
+    padding: 2rem 0;
 }
 
 /* Custom Scrollbar - Visible on Hover */
@@ -570,5 +716,122 @@ body:hover ::-webkit-scrollbar-thumb,
 @media (max-width: 768px) {
     #sidebar {
         display: none;
+    }
+}
+
+/* --- IMMERSIVE MODE --- */
+.immersive-hover-zone {
+    display: none;
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 60px;
+    z-index: 999;
+}
+
+.immersive-hover-zone.active {
+    display: block;
+}
+
+.notch-container.immersive {
+    transform: translateX(-50%) translateY(-120%);
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 0.5s cubic-bezier(0.16, 1, 0.3, 1),
+        opacity 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.notch-container.immersive.peek {
+    transform: translateX(-50%) translateY(0);
+    opacity: 1;
+    pointer-events: auto;
+}
+
+#viewer-container.immersive-padding {
+    padding-top: 2rem;
+}
+
+/* --- CONVERSION OVERLAY --- */
+.conversion-overlay {
+    position: fixed;
+    inset: 0;
+    background: var(--background);
+    z-index: 2000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    backdrop-filter: blur(10px);
+}
+
+.conversion-content {
+    text-align: center;
+    max-width: 400px;
+    padding: 2.5rem;
+    background: var(--surface-bg);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    border: 1px solid var(--glass-border);
+}
+
+.conversion-spinner {
+    width: 64px;
+    height: 64px;
+    border: 4px solid var(--indigo-glow);
+    border-top-color: var(--indigo-primary);
+    border-radius: 50%;
+    margin: 0 auto 1.5rem;
+    animation: spin 1s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@keyframes spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+.conversion-title {
+    font-family: var(--font-sans);
+    font-size: 1.5rem;
+    font-weight: 700;
+    margin-bottom: 0.5rem;
+    color: var(--foreground);
+}
+
+.conversion-text {
+    font-size: 0.95rem;
+    color: var(--muted-text);
+    margin-bottom: 2rem;
+}
+
+.conversion-progress {
+    width: 100%;
+    height: 6px;
+    background: var(--stone-200);
+    border-radius: 3px;
+    overflow: hidden;
+}
+
+.conversion-bar {
+    width: 30%;
+    height: 100%;
+    background: var(--indigo-primary);
+    border-radius: 3px;
+    animation: progress 2s ease-in-out infinite;
+}
+
+@keyframes progress {
+    0% {
+        transform: translateX(-100%);
+        width: 30%;
+    }
+
+    50% {
+        width: 60%;
+    }
+
+    100% {
+        transform: translateX(400%);
+        width: 30%;
     }
 }

@@ -7,7 +7,19 @@
         "storage",
         "tabs",
         "contextMenus",
-        "webNavigation"
+        "webNavigation",
+        "declarativeNetRequest"
+    ],
+    "file_handlers": [
+        {
+            "action": "/src/ui/viewer.html",
+            "name": "View in BetterPDF",
+            "accept": {
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation": [
+                    ".pptx"
+                ]
+            }
+        }
     ],
     "host_permissions": [
         "<all_urls>"

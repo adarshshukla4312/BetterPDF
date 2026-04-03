@@ -7,14 +7,15 @@ let pageNum = 1;
 let scale = 1.25;
 let pageData = [];
 
-// Accelerated Zoom Tracking
-let lastZoomClickTime = 0;
-let zoomClickCount = 0;
+
+// Zoom engine instance (initialized in initViewer)
+let zoomEngine = null;
 
 // Cache selectors
 const ui = {
     renderArea: document.getElementById('pdf-render-area'),
     container: document.getElementById('viewer-container'),
+    primarySurface: document.querySelector('.primary-surface'),
     currentPageText: document.getElementById('current-page-text'),
     totalPages: document.getElementById('total-pages'),
     zoomText: document.getElementById('zoom-text'),
@@ -23,12 +24,19 @@ const ui = {
     toggleSidebar: document.getElementById('toggle-sidebar'),
     closeSidebar: document.getElementById('close-sidebar'),
     thumbnailContainer: document.getElementById('thumbnail-container'),
+    tocContainer: document.getElementById('toc-container'),
+    modeThumbnails: document.getElementById('mode-thumbnails'),
+    modeToc: document.getElementById('mode-toc'),
     searchToggle: document.getElementById('search-toggle'),
     searchBar: document.getElementById('search-bar'),
     searchInput: document.getElementById('search-input'),
     closeSearch: document.getElementById('close-search'),
     fitView: document.getElementById('fit-view'),
-    fillView: document.getElementById('fill-view')
+    fillView: document.getElementById('fill-view'),
+    conversionOverlay: document.getElementById('conversion-overlay'),
+    notchContainer: document.querySelector('.notch-container'),
+    immersiveToggle: document.getElementById('immersive-toggle'),
+    immersiveHoverZone: document.getElementById('immersive-hover-zone')
 };
 
 function bind(id, event, handler) {
@@ -38,11 +46,29 @@ function bind(id, event, handler) {
 
 async function initViewer() {
     const urlParams = new URLSearchParams(window.location.search);
-    let pdfUrl = urlParams.get('file');
-    if (!pdfUrl) pdfUrl = 'https://raw.githubusercontent.com/mozilla/pdf.js/ba2edeae/web/compressed.tracemonkey-pldi-09.pdf';
+    let originalUrl = urlParams.get('file');
+    const isPptx = urlParams.get('type') === 'pptx' || originalUrl?.toLowerCase().endsWith('.pptx');
+
+    if (!originalUrl) originalUrl = 'https://raw.githubusercontent.com/mozilla/pdf.js/ba2edeae/web/compressed.tracemonkey-pldi-09.pdf';
+
+    let pdfUrl = originalUrl;
 
     try {
-        const docName = pdfUrl.split('/').pop().split('?')[0];
+        if (isPptx) {
+            ui.conversionOverlay?.classList.remove('hidden');
+            try {
+                pdfUrl = await convertPptxToPdf(originalUrl);
+            } catch (convError) {
+                console.error('PPTX Conversion Failed:', convError);
+                alert('BetterPDF: Failed to convert presentation. Opening original file.');
+                ui.conversionOverlay?.classList.add('hidden');
+                window.location.href = originalUrl;
+                return;
+            }
+            ui.conversionOverlay?.classList.add('hidden');
+        }
+
+        const docName = (originalUrl || '').split('/').pop().split('?')[0];
         const decodedName = decodeURIComponent(docName);
         if (ui.docName) ui.docName.textContent = decodedName;
         document.title = decodedName + " - BetterPDF";
@@ -69,25 +95,69 @@ async function initViewer() {
         // Adaptive Initial Scale: 62% of viewport width
         if (ui.container && pageData[1]) {
             scale = (ui.container.clientWidth * 0.62) / pageData[1].width;
-            lastStableScale = scale;
             if (ui.zoomText) ui.zoomText.textContent = `${Math.round(scale * 100)}%`;
             document.documentElement.style.setProperty('--scale-factor', scale);
+
+            // --- Initialize ZoomEngine ---
+            zoomEngine = new ZoomEngine({
+                container: ui.container,
+                renderArea: ui.renderArea,
+                initialScale: scale,
+                minScale: 0.1,
+                maxScale: 15,
+                stiffness: 350,
+                damping: 32,
+            });
+
+            // Every animation frame: apply GPU-composited CSS transform
+            zoomEngine.onUpdate((currentScale, targetScale, animating) => {
+                scale = currentScale;
+                if (ui.zoomText) ui.zoomText.textContent = `${Math.round(currentScale * 100)}%`;
+                document.documentElement.style.setProperty('--scale-factor', currentScale.toString());
+
+                // GPU-composited transform relative to last DOM render
+                const rel = zoomEngine.relativeScale;
+                ui.renderArea.style.transform = `scale(${rel}) translateZ(0)`;
+                document.documentElement.style.setProperty('--zoom-scale', rel.toString());
+            });
+
+            // When spring settles: finalize DOM layout + re-render
+            zoomEngine.onSettle((finalScale) => {
+                scale = finalScale;
+                finalizeZoom();
+            });
+
+            // Gesture lifecycle: suppress hover effects during zoom
+            zoomEngine.onGestureStart(() => {
+                ui.renderArea.classList.add('zooming');
+            });
+            zoomEngine.onGestureEnd(() => {
+                // Don't remove zooming class until settle
+            });
         }
 
         setupPageContainers();
         await renderVisiblePages();
-        renderRemainingPages();
-        await generateThumbnails();
+
+        // Defer background tasks to keep UI responsive
+        const defer = window.requestIdleCallback || ((cb) => setTimeout(cb, 1000));
+        defer(() => {
+            renderRemainingPages();
+            generateThumbnails();
+            generateOutline();
+        });
 
         if (ui.container) {
             ui.container.addEventListener('scroll', handleScroll, { passive: true });
 
-            // Ctrl + Mousewheel Zoom
+            // Ctrl + Mousewheel / Touchpad Pinch Zoom → ZoomEngine
             ui.container.addEventListener('wheel', (e) => {
                 if (e.ctrlKey || e.metaKey) {
                     e.preventDefault();
-                    const delta = e.deltaY > 0 ? -0.1 : 0.1;
-                    applyZoom(scale + delta, true);
+                    if (zoomEngine) {
+                        zoomEngine.handleWheel(e);
+                        clearFitStates();
+                    }
                 }
             }, { passive: false });
 
@@ -99,11 +169,7 @@ async function initViewer() {
             });
         }
 
-        if (ui.renderArea) {
-            ui.renderArea.addEventListener('transitionend', (e) => {
-                if (e.propertyName === 'transform') finalizeZoomSwap();
-            }, { passive: true });
-        }
+
     } catch (error) {
         console.error('BetterPDF Init Error:', error);
     }
@@ -131,8 +197,15 @@ async function renderPage(num) {
     const data = pageData[num];
 
     // SKIP if already rendered at this scale
-    if (data.renderedScale === scale || data.isRendering) return;
+    if (data.renderedScale === scale) return;
+
+    if (data.isRendering) {
+        data.needsUpdate = true;
+        return;
+    }
+
     data.isRendering = true;
+    data.needsUpdate = false;
 
     const outputScale = window.devicePixelRatio || 1;
     const viewport = data.page.getViewport({ scale: scale * outputScale });
@@ -153,50 +226,139 @@ async function renderPage(num) {
     context.imageSmoothingEnabled = true;
     context.imageSmoothingQuality = 'high';
 
-    // Render Canvas
-    await data.page.render({
-        canvasContext: context,
-        viewport: viewport
-    }).promise;
+    try {
+        // Render Canvas (Primary priority)
+        await data.page.render({
+            canvasContext: context,
+            viewport: viewport
+        }).promise;
 
-    // Render Text Layer for Selection
-    const textLayerDiv = document.createElement('div');
-    textLayerDiv.className = 'textLayer';
-    textLayerDiv.style.width = `${data.width * scale}px`;
-    textLayerDiv.style.height = `${data.height * scale}px`;
-    textLayerDiv.style.setProperty('--scale-factor', scale.toString()); // Critical for font alignment
-    wrapper.appendChild(textLayerDiv);
+        // Display Canvas with Crossfade (Avoid stutter/white screen)
+        requestAnimationFrame(() => {
+            const currentCanvases = Array.from(wrapper.querySelectorAll('canvas'));
 
-    const textContent = await data.page.getTextContent();
-    pdfjsLib.renderTextLayer({
-        textContent: textContent,
-        container: textLayerDiv,
-        viewport: data.page.getViewport({ scale: scale }),
-        textDivs: []
-    });
+            // Mark existing canvases as stale (blurred) instead of removing them
+            currentCanvases.forEach(c => {
+                c.classList.add('stale');
+                c.classList.remove('sharpened');
+            });
 
-    requestAnimationFrame(() => {
-        const oldCanvas = wrapper.querySelector('canvas:not(.rendering)');
-        const oldTextLayers = wrapper.querySelectorAll('.textLayer:not(:last-child)');
+            wrapper.appendChild(canvas);
 
-        wrapper.appendChild(canvas);
+            // Trigger reflow for transition
+            void canvas.offsetWidth;
+            canvas.classList.add('sharpened');
+            canvas.classList.remove('rendering');
 
-        void canvas.offsetWidth;
-        canvas.classList.add('sharpened');
-        canvas.classList.remove('rendering');
+            // Cleanup stale canvases ONLY after the new one has likely faded in
+            setTimeout(() => {
+                currentCanvases.forEach(c => {
+                    if (c.parentNode === wrapper) {
+                        wrapper.removeChild(c);
+                    }
+                });
+            }, 300);
+        });
 
+        // Layer 2: Metadata (Text & Links)
+        try {
+            // Clear existing metadata layers
+            const existingText = wrapper.querySelectorAll('.textLayer');
+            const existingAnnot = wrapper.querySelectorAll('.annotationLayer');
+
+            // Create New Layers
+            const textLayerDiv = document.createElement('div');
+            textLayerDiv.className = 'textLayer';
+            textLayerDiv.style.width = `${data.width * scale}px`;
+            textLayerDiv.style.height = `${data.height * scale}px`;
+            textLayerDiv.style.setProperty('--scale-factor', scale.toString());
+            wrapper.appendChild(textLayerDiv);
+
+            const textContent = await data.page.getTextContent();
+            await pdfjsLib.renderTextLayer({
+                textContentSource: textContent,
+                container: textLayerDiv,
+                viewport: data.page.getViewport({ scale: scale })
+            }).promise;
+
+            const annotations = await data.page.getAnnotations();
+
+            // Manual Link Rendering (AnnotationLayer not available in this build)
+            if (annotations && annotations.length > 0) {
+                const linkLayerDiv = document.createElement('div');
+                linkLayerDiv.className = 'annotationLayer';
+                linkLayerDiv.style.width = `${data.width * scale}px`;
+                linkLayerDiv.style.height = `${data.height * scale}px`;
+                wrapper.appendChild(linkLayerDiv);
+
+                const viewport = data.page.getViewport({ scale: scale });
+
+                for (const annot of annotations) {
+                    // Only process Link annotations (subtype 'Link' or annotationType 2)
+                    if (annot.subtype !== 'Link' && annot.annotationType !== 2) continue;
+
+                    // Get the URL - can be in different places depending on PDF
+                    let url = null;
+                    if (annot.url) {
+                        url = annot.url;
+                    } else if (annot.unsafeUrl) {
+                        url = annot.unsafeUrl;
+                    } else if (annot.dest) {
+                        // Internal link - skip for now (could implement page jumping later)
+                        continue;
+                    }
+
+                    if (!url) continue;
+
+                    // Transform the annotation rectangle to viewport coordinates
+                    const rect = viewport.convertToViewportRectangle(annot.rect);
+                    const [x1, y1, x2, y2] = [
+                        Math.min(rect[0], rect[2]),
+                        Math.min(rect[1], rect[3]),
+                        Math.max(rect[0], rect[2]),
+                        Math.max(rect[1], rect[3])
+                    ];
+
+                    // Create the link element
+                    const link = document.createElement('a');
+                    link.href = url;
+                    link.target = '_blank';
+                    link.rel = 'noopener noreferrer nofollow';
+                    link.className = 'pdfLink';
+                    link.style.cssText = `
+                        position: absolute;
+                        left: ${x1}px;
+                        top: ${y1}px;
+                        width: ${x2 - x1}px;
+                        height: ${y2 - y1}px;
+                        cursor: pointer;
+                    `;
+
+                    linkLayerDiv.appendChild(link);
+                }
+            }
+
+            // Cleanup old layers only AFTER new ones are inserted
+            existingText.forEach(l => { if (l.parentNode === wrapper) wrapper.removeChild(l); });
+            existingAnnot.forEach(l => { if (l.parentNode === wrapper) wrapper.removeChild(l); });
+
+        } catch (e) {
+            console.warn('Metadata layer rendering failed (Page ' + num + '):', e);
+        }
+
+    } catch (e) {
+        console.error('Canvas rendering failed (Page ' + num + '):', e);
+    } finally {
         data.renderedScale = scale;
         data.isRendering = false;
 
-        if (oldCanvas) {
-            setTimeout(() => {
-                if (oldCanvas.parentNode === wrapper) wrapper.removeChild(oldCanvas);
-                oldTextLayers.forEach(layer => {
-                    if (layer.parentNode === wrapper) wrapper.removeChild(layer);
-                });
-            }, 500);
+        // Re-trigger if scale changed during active render, 
+        // but only if we AREN'T currently in the middle of a zoom gesture
+        if (data.needsUpdate && !(zoomEngine && zoomEngine.isAnimating)) {
+            data.needsUpdate = false;
+            renderPage(num);
         }
-    });
+    }
 }
 
 let scrollRenderTimeout = null;
@@ -226,21 +388,109 @@ async function renderRemainingPages() {
 async function generateThumbnails() {
     if (!ui.thumbnailContainer || !pdfDoc) return;
     ui.thumbnailContainer.innerHTML = '';
+
+    const observer = new IntersectionObserver((entries) => {
+        entries.forEach(entry => {
+            if (entry.isIntersecting) {
+                const item = entry.target;
+                const pageNum = parseInt(item.dataset.page);
+                const canvas = item.querySelector('canvas');
+                if (canvas && !canvas.dataset.loaded) {
+                    renderThumbnail(pageNum, canvas);
+                    observer.unobserve(item);
+                }
+            }
+        });
+    }, { root: ui.sidebar, rootMargin: '200px' });
+
     for (let i = 1; i <= pdfDoc.numPages; i++) {
         const data = pageData[i];
         if (!data) continue;
-        const viewport = data.page.getViewport({ scale: 0.15 });
+        const thumbScale = 0.35;
+        const viewport = data.page.getViewport({ scale: thumbScale });
+
         const item = document.createElement('div');
         item.className = `thumbnail-item ${i === 1 ? 'active' : ''}`;
         item.id = `thumb-${i}`;
+        item.dataset.page = i;
+
+        const dpr = window.devicePixelRatio || 1;
         const canvas = document.createElement('canvas');
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
+        canvas.width = viewport.width * dpr;
+        canvas.height = viewport.height * dpr;
+        canvas.style.width = viewport.width + 'px';
+        canvas.style.height = viewport.height + 'px';
+
         item.appendChild(canvas);
         item.addEventListener('click', () => scrollToPage(i));
         ui.thumbnailContainer.appendChild(item);
-        await data.page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+
+        observer.observe(item);
     }
+}
+
+async function renderThumbnail(num, canvas) {
+    const data = pageData[num];
+    if (!data) return;
+    const thumbScale = 0.35;
+    const dpr = window.devicePixelRatio || 1;
+    const viewport = data.page.getViewport({ scale: thumbScale });
+    canvas.dataset.loaded = 'true';
+
+    const ctx = canvas.getContext('2d', { alpha: false });
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    await data.page.render({
+        canvasContext: ctx,
+        viewport
+    }).promise;
+}
+
+async function generateOutline() {
+    if (!ui.tocContainer || !pdfDoc) return;
+    ui.tocContainer.innerHTML = '';
+    const outline = await pdfDoc.getOutline();
+
+    if (!outline || outline.length === 0) {
+        ui.tocContainer.innerHTML = '<div class="sidebar-empty">No table of contents available</div>';
+        return;
+    }
+
+    const fragment = document.createDocumentFragment();
+    renderOutlineItems(outline, fragment);
+    ui.tocContainer.appendChild(fragment);
+}
+
+function renderOutlineItems(items, container) {
+    const list = document.createElement('ul');
+    list.className = 'toc-list';
+
+    items.forEach(item => {
+        const li = document.createElement('li');
+        li.className = 'toc-item';
+
+        const link = document.createElement('a');
+        link.textContent = item.title;
+        link.href = '#';
+        link.addEventListener('click', async (e) => {
+            e.preventDefault();
+            if (item.dest) {
+                const dest = await pdfDoc.getDestination(typeof item.dest === 'string' ? item.dest : item.dest[0]);
+                const pageNum = await pdfDoc.getPageIndex(dest[0]) + 1;
+                scrollToPage(pageNum);
+            }
+        });
+
+        li.appendChild(link);
+
+        if (item.items && item.items.length > 0) {
+            renderOutlineItems(item.items, li);
+        }
+
+        list.appendChild(li);
+    });
+
+    container.appendChild(list);
 }
 
 let scrollUpdateTimeout = null;
@@ -298,31 +548,17 @@ function updateActiveThumbnail(num) {
     }
 }
 
-let lastStableScale = 1.25;
-let isMoving = false;
 let sharpenTimeout = null;
 
-function applyZoom(newScale, isManual = false) {
-    if (isMoving || !ui.renderArea || !pdfDoc) return;
-
-    if (isManual) {
-        clearFitStates();
-    }
-
-    isMoving = true;
-    const relativeScale = newScale / lastStableScale;
-    scale = newScale;
-    if (ui.zoomText) ui.zoomText.textContent = `${Math.round(scale * 100)}%`;
-    document.documentElement.style.setProperty('--scale-factor', scale);
-
-    ui.renderArea.style.transform = `scale(${relativeScale})`;
-}
-
-function finalizeZoomSwap() {
+/**
+ * Finalize zoom: resize DOM containers to match current scale,
+ * reset CSS transform, and trigger quality re-renders.
+ * Called by ZoomEngine.onSettle.
+ */
+function finalizeZoom() {
     if (!ui.renderArea || !pdfDoc) return;
-    requestAnimationFrame(() => {
-        ui.renderArea.style.transition = 'none';
 
+    requestAnimationFrame(() => {
         const containers = Array.from(document.querySelectorAll('.pdf-page-container'));
         const visibleIndices = [];
         const hiddenIndices = [];
@@ -336,42 +572,48 @@ function finalizeZoomSwap() {
             }
         });
 
+        // Resize visible containers to match final scale
         visibleIndices.forEach(i => updateContainerLayout(containers[i], i + 1));
 
-        ui.renderArea.style.transform = 'scale(1)';
-        lastStableScale = scale;
-        void ui.renderArea.offsetHeight;
+        // Reset GPU transform — containers are now correctly sized, no visual change
+        ui.renderArea.style.transform = 'scale(1) translateZ(0)';
 
+        // Tell engine this is the new DOM baseline
+        if (zoomEngine) zoomEngine.markRendered();
+
+        // Reset CSS compensation
+        document.documentElement.style.setProperty('--zoom-scale', '1');
+        ui.renderArea.classList.remove('zooming');
+
+        // Defer off-screen container updates
         updateRemainingLayouts(containers, hiddenIndices);
 
-        requestAnimationFrame(() => {
-            if (ui.renderArea) ui.renderArea.style.transition = 'transform 0.4s cubic-bezier(0.16, 1, 0.3, 1)';
-            isMoving = false;
-
-            clearTimeout(sharpenTimeout);
-            sharpenTimeout = setTimeout(() => {
-                renderVisiblePages();
-                renderRemainingPages();
-            }, 150);
-        });
+        // Re-render at full quality
+        clearTimeout(sharpenTimeout);
+        sharpenTimeout = setTimeout(() => {
+            renderVisiblePages();
+            renderRemainingPages();
+        }, 100);
     });
 }
 
 function updateContainerLayout(container, pageIndex) {
     const data = pageData[pageIndex];
     if (!data) return;
-    container.style.width = `${data.width * scale}px`;
-    container.style.height = `${data.height * scale}px`;
-    const canvases = container.querySelectorAll('canvas');
-    canvases.forEach(canvas => {
-        canvas.style.width = `${data.width * scale}px`;
-        canvas.style.height = `${data.height * scale}px`;
-    });
+    const w = `${data.width * scale}px`;
+    const h = `${data.height * scale}px`;
+    container.style.width = w;
+    container.style.height = h;
     const textLayer = container.querySelector('.textLayer');
     if (textLayer) {
-        textLayer.style.width = `${data.width * scale}px`;
-        textLayer.style.height = `${data.height * scale}px`;
+        textLayer.style.width = w;
+        textLayer.style.height = h;
         textLayer.style.setProperty('--scale-factor', scale.toString());
+    }
+    const annotationLayer = container.querySelector('.annotationLayer');
+    if (annotationLayer) {
+        annotationLayer.style.width = w;
+        annotationLayer.style.height = h;
     }
 }
 
@@ -384,38 +626,56 @@ async function updateRemainingLayouts(containers, indices) {
     }
 }
 
-function getAcceleratedDelta() {
-    const now = Date.now();
-    if (now - lastZoomClickTime < 700) {
-        zoomClickCount++;
-    } else {
-        zoomClickCount = 1;
-    }
-    lastZoomClickTime = now;
-    return zoomClickCount >= 2 ? 20 : 10;
-}
-
-// Bulletproof Event Binding
+// Button click zoom: ZoomEngine spring-animated 10% steps
 bind('zoom-in', 'click', () => {
-    const delta = getAcceleratedDelta();
-    const currentPercent = Math.round(scale * 100);
-    const nextMultiple = (Math.floor(currentPercent / 10) + 1) * 10;
-    // If delta is 20, we jump further
-    const targetScale = (delta === 20) ? (nextMultiple + 10) : nextMultiple;
-    applyZoom(targetScale / 100, true);
+    if (zoomEngine) { zoomEngine.zoomByStep(1); clearFitStates(); }
 });
 
 bind('zoom-out', 'click', () => {
-    const delta = getAcceleratedDelta();
-    const currentPercent = Math.round(scale * 100);
-    const prevMultiple = (Math.ceil(currentPercent / 10) - 1) * 10;
-    const targetScale = (delta === 20) ? (prevMultiple - 10) : prevMultiple;
-    const newScale = Math.max(0.2, targetScale / 100);
-    applyZoom(newScale, true);
+    if (zoomEngine) { zoomEngine.zoomByStep(-1); clearFitStates(); }
 });
 
-bind('toggle-sidebar', 'click', () => ui.sidebar && ui.sidebar.classList.toggle('collapsed'));
-bind('close-sidebar', 'click', () => ui.sidebar && ui.sidebar.classList.add('collapsed'));
+bind('toggle-sidebar', 'click', () => {
+    if (ui.sidebar) {
+        ui.sidebar.classList.toggle('collapsed');
+        // Recalculate canvas width after transition
+        setTimeout(() => {
+            updateCanvasWidth();
+        }, 450);
+    }
+});
+
+bind('close-sidebar', 'click', () => {
+    if (ui.sidebar) {
+        ui.sidebar.classList.add('collapsed');
+        setTimeout(() => {
+            updateCanvasWidth();
+        }, 450);
+    }
+});
+
+// Sidebar Mode Switching
+bind('mode-thumbnails', 'click', () => {
+    if (ui.modeThumbnails) ui.modeThumbnails.classList.add('active');
+    if (ui.modeToc) ui.modeToc.classList.remove('active');
+    if (ui.thumbnailContainer) ui.thumbnailContainer.classList.remove('hidden');
+    if (ui.tocContainer) ui.tocContainer.classList.add('hidden');
+});
+
+bind('mode-toc', 'click', () => {
+    if (ui.modeToc) ui.modeToc.classList.add('active');
+    if (ui.modeThumbnails) ui.modeThumbnails.classList.remove('active');
+    if (ui.tocContainer) ui.tocContainer.classList.remove('hidden');
+    if (ui.thumbnailContainer) ui.thumbnailContainer.classList.add('hidden');
+});
+
+function updateCanvasWidth() {
+    if (!ui.container || !ui.primarySurface) return;
+    const sidebarOpen = ui.sidebar && !ui.sidebar.classList.contains('collapsed');
+    // Adjust canvas width percentage based on sidebar state
+    const widthPercent = sidebarOpen ? 55 : 62;
+    document.documentElement.style.setProperty('--canvas-width-percent', widthPercent);
+}
 bind('theme-toggle', 'click', () => {
     document.body.classList.toggle('dark');
     const isDark = document.body.classList.contains('dark');
@@ -438,24 +698,24 @@ bind('close-search', 'click', () => {
 });
 
 bind('fit-view', 'click', () => {
-    if (!pdfDoc || !ui.container) return;
+    if (!pdfDoc || !ui.container || !zoomEngine) return;
     const page = pageData[pageNum] || pageData[1];
     const padding = 80;
     const availableWidth = ui.container.clientWidth - padding;
     const newScale = availableWidth / page.width;
-    applyZoom(newScale);
+    zoomEngine.zoomTo(newScale);
     if (ui.fitView) ui.fitView.classList.add('active');
     if (ui.fillView) ui.fillView.classList.remove('active');
 });
 
 bind('fill-view', 'click', () => {
-    if (!pdfDoc || !ui.container) return;
+    if (!pdfDoc || !ui.container || !zoomEngine) return;
     const page = pageData[pageNum] || pageData[1];
     const padding = 120;
     const availableWidth = ui.container.clientWidth - padding;
     const availableHeight = ui.container.clientHeight - padding;
     const newScale = Math.min(availableWidth / page.width, availableHeight / page.height);
-    applyZoom(newScale);
+    zoomEngine.zoomTo(newScale);
     if (ui.fillView) ui.fillView.classList.add('active');
     if (ui.fitView) ui.fitView.classList.remove('active');
 });
@@ -477,11 +737,118 @@ window.addEventListener('keydown', (e) => {
     } else if (e.key === 'ArrowRight') {
         if (pdfDoc && pageNum < pdfDoc.numPages) scrollToPage(pageNum + 1);
     }
+
+    // Immersive mode shortcut: F11
+    if (e.key === 'F11') {
+        e.preventDefault();
+        toggleImmersiveMode();
+    }
 });
 
 function clearFitStates() {
     if (ui.fitView) ui.fitView.classList.remove('active');
     if (ui.fillView) ui.fillView.classList.remove('active');
+}
+
+// --- IMMERSIVE MODE ---
+let immersiveMode = false;
+let immersiveHideTimer = null;
+
+function toggleImmersiveMode() {
+    immersiveMode = !immersiveMode;
+    const notch = ui.notchContainer;
+    const zone = ui.immersiveHoverZone;
+    const toggle = ui.immersiveToggle;
+
+    if (immersiveMode) {
+        notch.classList.add('immersive');
+        zone.classList.add('active');
+        ui.container.classList.add('immersive-padding');
+        if (toggle) {
+            const icon = toggle.querySelector('i');
+            if (icon) { icon.className = 'fas fa-compress'; }
+        }
+    } else {
+        notch.classList.remove('immersive', 'peek');
+        zone.classList.remove('active');
+        ui.container.classList.remove('immersive-padding');
+        clearTimeout(immersiveHideTimer);
+        if (toggle) {
+            const icon = toggle.querySelector('i');
+            if (icon) { icon.className = 'fas fa-up-down-left-right'; }
+        }
+    }
+}
+
+bind('immersive-toggle', 'click', toggleImmersiveMode);
+
+// Hover zone: show notch when mouse enters top area
+if (ui.immersiveHoverZone) {
+    ui.immersiveHoverZone.addEventListener('mouseenter', () => {
+        if (!immersiveMode) return;
+        clearTimeout(immersiveHideTimer);
+        ui.notchContainer.classList.add('peek');
+    });
+}
+
+// Also keep notch visible when hovering on the notch itself
+if (ui.notchContainer) {
+    ui.notchContainer.addEventListener('mouseenter', () => {
+        if (!immersiveMode) return;
+        clearTimeout(immersiveHideTimer);
+        ui.notchContainer.classList.add('peek');
+    });
+
+    ui.notchContainer.addEventListener('mouseleave', () => {
+        if (!immersiveMode) return;
+        immersiveHideTimer = setTimeout(() => {
+            ui.notchContainer.classList.remove('peek');
+        }, 1200);
+    });
+}
+
+/**
+ * PPTX to PDF Conversion Controller
+ * Leverages Cloudmersive API (Free Tier) for high-fidelity conversion
+ */
+async function convertPptxToPdf(url) {
+    // Cloudmersive API Key (Placeholders for user flexibility)
+    // For Production, this would ideally be managed via extension options or a proxy
+    const API_KEY = 'YOUR_API_KEY_HERE'; // User or extension-specific key
+
+    // Fallback/Demo Mock: In a real extension, we'd use a service for this
+    // Since I can't provide a live key, I'll implement the fetch logic but with a fail-over
+
+    try {
+        // Fetch the local/remote PPTX file blob
+        const response = await fetch(url);
+        const blob = await response.blob();
+
+        const formData = new FormData();
+        formData.append('inputFile', blob, 'presentation.pptx');
+
+        // Note: Using Cloudmersive as it's reliable for OOXML to PDF
+        // In a real-world scenario, you'd call a backend or a high-perf WASM module
+        const convResponse = await fetch('https://api.cloudmersive.com/convert/pptx/to/pdf', {
+            method: 'POST',
+            headers: { 'Apikey': API_KEY },
+            body: formData
+        });
+
+        if (!convResponse.ok) throw new Error('Conversion service unavailable');
+
+        const pdfBlob = await convResponse.blob();
+        return URL.createObjectURL(pdfBlob);
+    } catch (e) {
+        // If no API key or fetch fails, we attempt a graceful fallback or demo error
+        if (API_KEY === 'YOUR_API_KEY_HERE') {
+            console.warn('BetterPDF: No Cloudmersive API Key found. Using demo fallback.');
+            // For demo purposes, we'll wait a bit to show the UI then throw to show the flow
+            await new Promise(r => setTimeout(r, 2000));
+            throw new Error('API Key Required for PPTX conversion');
+        }
+        throw e;
+    }
 }
 
 initViewer();
